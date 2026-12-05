@@ -583,19 +583,13 @@ function ProyeccionCuotas({cuotas,tarjetas}){
     const d=new Date(hoy.getFullYear(),hoy.getMonth()+i,1);
     meses.push(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`);
   }
-  const data=meses.map(mes=>{
-    const total=cuotas.reduce((s,c)=>{
-      const t=tarjetas.find(t=>t.id===c.tarjetaId);
-      const inicio=new Date(c.fechaInicio+"-01");
-      const mesFin=new Date(inicio.getFullYear(),inicio.getMonth()+(c.cuotasTotal||c.cuotasRestantes||0),1);
-      const mesD=new Date(mes+"-01");
-      if(mesD>=inicio&&mesD<mesFin){
-        return s+(c.montoCuota||Math.round((c.montoTotal||0)/(c.cuotasTotal||1)));
-      }
-      return s;
-    },0);
-    return{label:mes.slice(5)+"/"+mes.slice(2,4),value:total};
-  });
+  const activas=cuotas.filter(c=>!c.archivada);
+  const restantesDe=c=>Math.max(0,(c.cuotasTotal||c.cuotasRestantes||0)-(c.cuotasPagadasManual||0));
+  const cuotaDe=c=>c.montoCuota||Math.round((c.montoTotal||0)/(c.cuotasTotal||1));
+  const data=meses.map((mes,i)=>({
+    label:mes.slice(5)+"/"+mes.slice(2,4),
+    value:activas.reduce((s,c)=>i<restantesDe(c)?s+cuotaDe(c):s,0)
+  }));
   useEffect(()=>{
     if(!ref.current||!window.Chart) return;
     if(ref.current._chart) ref.current._chart.destroy();
@@ -605,10 +599,7 @@ function ProyeccionCuotas({cuotas,tarjetas}){
       options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{callbacks:{label:i=>`${fmtARS(i.raw)}`},backgroundColor:D.surface2,titleColor:D.text,bodyColor:D.textMuted,borderColor:D.border,borderWidth:1}},scales:{y:{ticks:{callback:v=>fmtShort(v),color:D.textMuted,font:{size:10}},grid:{color:D.border+"55"},border:{display:false}},x:{grid:{display:false},ticks:{color:D.textMuted,font:{size:10}},border:{display:false}}}}
     });
   },[cuotas]);
-  const totalDeuda=cuotas.reduce((s,c)=>{
-    const cuota=c.montoCuota||Math.round((c.montoTotal||0)/(c.cuotasTotal||1));
-    return s+(cuota*(c.cuotasRestantes||c.cuotasTotal||0));
-  },0);
+    const totalDeuda=activas.reduce((s,c)=>s+cuotaDe(c)*restantesDe(c),0);
   return(
     <div>
       <div style={{display:"flex",justifyContent:"space-between",marginBottom:12}}>
@@ -1018,6 +1009,21 @@ const calcCuotaFn=(c)=>{
     window.XLSX.writeFile(wb,`Gastos_${selectedMonth}.xlsx`);
   };
 
+  const cierreExistente=(records.ingresos||[]).find(r=>r.nota===`CIERRE:${selectedMonth}`&&r.moneda===moneda);
+  const cerrarMes=async()=>{
+    if(balance<=0){showMsg("No hay saldo positivo para trasladar","error");return;}
+    const [y,m]=selectedMonth.split("-").map(Number);
+    const sig=new Date(y,m,1);
+    const mesSig=`${sig.getFullYear()}-${String(sig.getMonth()+1).padStart(2,"0")}`;
+    setLoading(true);
+    if(cierreExistente){
+      await apiData({action:"update",type:"ingresos",id:cierreExistente.id,record:{...cierreExistente,monto:balance}},token);
+    }else{
+      await apiData({action:"add",type:"ingresos",record:{titulo:`Saldo ${selectedMonth}`,monto:balance,moneda,categoria:"Resto del Mes",persona:userName,fecha:`${mesSig}-01`,nota:`CIERRE:${selectedMonth}`}},token);
+    }
+    showMsg(`✓ Saldo pasado a ${mesSig}`);loadAll();setLoading(false);
+  };
+
   const handleEdit=(record,type)=>{setEditRecord(record);setEditType(type);};
   const handleDelete=(id,type)=>setDeleteInfo({id,type});
 
@@ -1273,6 +1279,11 @@ function PeriodFilter(){
               <StatCard label="Ahorro" value={totalA} color={D.accent} moneda={moneda}/>
               <StatCard label="Balance" value={balance} color={balance>=0?D.green:D.red} moneda={moneda}/>
             </div>
+            {period==="mes"&&(
+  <button onClick={cerrarMes} disabled={loading} style={{marginTop:10,padding:"8px 16px",borderRadius:20,border:`1px solid ${cierreExistente?D.green:D.yellow}66`,background:(cierreExistente?D.green:D.yellow)+"18",color:cierreExistente?D.green:D.yellow,fontSize:12,fontWeight:600}}>
+    {cierreExistente?"✓ Mes cerrado (tocá para actualizar)":"🔒 Cierre de mes"}
+  </button>
+)}
             {chartLoaded&&gastosPorCat.length>0&&<><p style={{fontSize:12,fontWeight:600,color:D.textMuted,textTransform:"uppercase",letterSpacing:1,margin:"20px 0 10px"}}>Gastos por categoría</p><div style={{background:D.surface,borderRadius:16,padding:"14px",border:`1px solid ${D.border}`}}><PieChart data={gastosPorCat}/></div></>}
             <p style={{fontSize:12,fontWeight:600,color:D.textMuted,textTransform:"uppercase",letterSpacing:1,margin:"20px 0 10px"}}>Proyectos activos</p>
            {(records.proyectos||[]).length===0&&<p style={{color:D.textMuted,fontSize:13,textAlign:"center",padding:"1rem"}}>Sin proyectos</p>}
